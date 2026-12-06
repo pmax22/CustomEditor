@@ -61,7 +61,7 @@ CDataFileWriterFinishJob::CDataFileWriterFinishJob(IStorage *pStorage, const cha
 	m_aErrorMessage[0] = '\0';
 }
 
-bool CEditorMap::Save(const char *pFilename, const FErrorHandler &ErrorHandler)
+bool CEditorMap::Save(const char *pFilename, const FErrorHandler &ErrorHandler, bool SaveFolders)
 {
 	char aFilenameTmp[IO_MAX_PATH_LENGTH];
 	IStorage::FormatTmpPath(aFilenameTmp, sizeof(aFilenameTmp), pFilename);
@@ -432,6 +432,10 @@ bool CEditorMap::Save(const char *pFilename, const FErrorHandler &ErrorHandler)
 	std::shared_ptr<CDataFileWriterFinishJob> pWriterFinishJob = std::make_shared<CDataFileWriterFinishJob>(m_pEditor->Storage(), pFilename, aFilenameTmp, std::move(Writer));
 	m_pEditor->Engine()->AddJob(pWriterFinishJob);
 	m_pEditor->m_WriterFinishJobs.push_back(pWriterFinishJob);
+
+	// save editor-only group folders next to the map (the map file itself stays vanilla)
+	if(SaveFolders)
+		SaveGroupFolders(pFilename, ErrorHandler);
 
 	return true;
 }
@@ -1074,6 +1078,9 @@ bool CEditorMap::Load(const char *pFilename, int StorageType, const FErrorHandle
 
 	str_copy(m_aFilename, pFilename);
 
+	// load editor-only group folders from the sidecar file, if there is one
+	LoadGroupFolders(pFilename, StorageType, ErrorHandler);
+
 	CheckIntegrity();
 	PerformSanityChecks(ErrorHandler);
 
@@ -1191,6 +1198,7 @@ bool CEditorMap::Append(const char *pFilename, int StorageType, bool IgnoreHisto
 	{
 		if(pGroup != NewMap.m_pGameGroup)
 		{
+			pGroup->m_FolderId = -1; // folders of the appended map are not transferred
 			pGroup->OnAttach(this);
 			m_vpGroups.push_back(pGroup);
 		}
@@ -1267,7 +1275,7 @@ bool CEditorMap::PerformAutosave(const std::function<void(const char *pErrorMess
 	str_format(aAutosavePath, sizeof(aAutosavePath), "maps/auto/%s_%s.map", m_aAutosaveName, aDate);
 
 	m_LastSaveTime = Editor()->Client()->GlobalTime();
-	if(Save(aAutosavePath, ErrorHandler))
+	if(Save(aAutosavePath, ErrorHandler, false))
 	{
 		m_ModifiedAuto = false;
 		// Clean up autosaves

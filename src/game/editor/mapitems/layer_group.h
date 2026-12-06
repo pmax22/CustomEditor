@@ -29,6 +29,11 @@ public:
 	bool m_GameGroup;
 	bool m_Visible;
 	bool m_Collapse;
+	/**
+	 * Id of the editor-only folder containing this group, -1 if the group is at the root.
+	 * Not saved in the map file, see CEditorMap::SaveGroupFolders.
+	 */
+	int m_FolderId;
 
 	explicit CLayerGroup(CEditorMap *pMap);
 	void OnAttach(CEditorMap *pMap) override;

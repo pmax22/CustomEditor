@@ -2397,10 +2397,80 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 		}
 	};
 
-	vButtonsPerGroup.reserve(Map()->m_vpGroups.size());
-	for(const std::shared_ptr<CLayerGroup> &pGroup : Map()->m_vpGroups)
+	const bool ScrollToSelection = LayerSelector()->SelectByTile() || State.m_ScrollToSelectionNext;
+	State.m_ScrollToSelectionNext = false;
+
+	// group folders: make sure the selected group is visible when scrolling to it
+	if(ScrollToSelection && Map()->SelectedGroup() && Map()->IsGroupHiddenByFolder(*Map()->SelectedGroup()))
+		Map()->ExpandGroupFolders(*Map()->SelectedGroup());
+
+	// group folders: compute which folder headers are rendered before each group and which groups are hidden
+	constexpr float FolderIndent = 8.0f;
+	std::vector<std::vector<int>> vFolderHeadersBeforeGroup(Map()->m_vpGroups.size());
+	std::vector<bool> vGroupHiddenByFolder(Map()->m_vpGroups.size(), false);
+	std::vector<int> vGroupFolderDepth(Map()->m_vpGroups.size(), 0);
+	int NumFolderHeaders = 0;
 	{
-		vButtonsPerGroup.push_back(pGroup->m_vpLayers.size() + 1);
+		std::vector<int> vPrevChain;
+		for(size_t g = 0; g < Map()->m_vpGroups.size(); g++)
+		{
+			const std::vector<int> vChain = Map()->GroupFolderChain(Map()->m_vpGroups[g]->m_FolderId);
+			size_t Common = 0;
+			while(Common < vChain.size() && Common < vPrevChain.size() && vChain[Common] == vPrevChain[Common])
+				Common++;
+			bool AncestorCollapsed = false;
+			for(size_t i = 0; i < vChain.size(); i++)
+			{
+				if(i >= Common && !AncestorCollapsed)
+				{
+					vFolderHeadersBeforeGroup[g].push_back(vChain[i]);
+					NumFolderHeaders++;
+				}
+				AncestorCollapsed |= Map()->FindGroupFolder(vChain[i])->m_Collapse;
+			}
+			vGroupHiddenByFolder[g] = AncestorCollapsed;
+			vGroupFolderDepth[g] = vChain.size();
+			vPrevChain = vChain;
+		}
+	}
+	int FolderHeaderCounter = 0;
+	const auto &&FolderButtonId = [&](int Index) -> const void * {
+		while((int)State.m_FolderButtonIds.size() <= Index)
+			State.m_FolderButtonIds.push_back(0);
+		return &State.m_FolderButtonIds[Index];
+	};
+	const auto &&RenderFolderHeader = [&](CGroupFolder *pFolder, int Depth, CUIRect &Box) {
+		CUIRect Header, Gap;
+		Box.HSplitTop(RowHeight, &Header, &Box);
+		Box.HSplitTop(2.0f, &Gap, &Box);
+		const void *pIconId = FolderButtonId(2 * FolderHeaderCounter);
+		const void *pNameId = FolderButtonId(2 * FolderHeaderCounter + 1);
+		FolderHeaderCounter++;
+		if(ScrollRegion.AddRect(Header))
+		{
+			Header.VSplitLeft(Depth * FolderIndent, nullptr, &Header);
+			CUIRect Icon;
+			Header.VSplitLeft(15.0f, &Icon, &Header);
+			if(DoButton_FontIcon(pIconId, pFolder->m_Collapse ? FontIcon::FOLDER : FontIcon::FOLDER_OPEN, pFolder->m_Collapse ? 1 : 0, &Icon, BUTTONFLAG_LEFT, "Expand or collapse this folder.", IGraphics::CORNER_L, 8.0f))
+				pFolder->m_Collapse = !pFolder->m_Collapse;
+
+			const bool ContainsSelected = Map()->SelectedGroup() && Map()->IsGroupFolderAncestor(pFolder->m_Id, Map()->SelectedGroup()->m_FolderId);
+			char aFolderLabel[128];
+			str_format(aFolderLabel, sizeof(aFolderLabel), "%s (%d)", pFolder->m_aName, Map()->NumGroupsInFolder(pFolder->m_Id, true));
+			const int Result = DoButton_Ex(pNameId, aFolderLabel, ContainsSelected ? 1 : 0, &Header, BUTTONFLAG_LEFT | BUTTONFLAG_RIGHT,
+				"Folder of groups (editor only, not saved in the map). Left click to expand or collapse. Right click for folder options.", IGraphics::CORNER_R, EditorFontSizes::MENU, TEXTALIGN_ML);
+			if(Result == 1)
+				pFolder->m_Collapse = !pFolder->m_Collapse;
+			else if(Result == 2)
+				OpenGroupFolderPopup(pFolder->m_Id);
+		}
+		ScrollRegion.AddRect(Gap);
+	};
+
+	vButtonsPerGroup.reserve(Map()->m_vpGroups.size());
+	for(size_t g = 0; g < Map()->m_vpGroups.size(); g++)
+	{
+		vButtonsPerGroup.push_back(vGroupHiddenByFolder[g] ? 0 : Map()->m_vpGroups[g]->m_vpLayers.size() + 1);
 	}
 
 	if(State.m_pDraggedButton != nullptr && Ui()->ActiveItem() != State.m_pDraggedButton)
@@ -2414,8 +2484,10 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 		float MaxDraggableValue = MinDraggableValue;
 		for(int NumButtons : vButtonsPerGroup)
 		{
-			MaxDraggableValue += NumButtons * (RowHeight + 2.0f) + 5.0f;
+			if(NumButtons > 0)
+				MaxDraggableValue += NumButtons * (RowHeight + 2.0f) + 5.0f;
 		}
+		MaxDraggableValue += NumFolderHeaders * (RowHeight + 2.0f);
 		MaxDraggableValue += LayersBox.y - UnscrolledLayersBox.y;
 
 		if(State.m_Operation == ELayerOperation::GROUP_DRAG)
@@ -2436,23 +2508,50 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 		UnscrolledLayersBox.w = LayersBox.w;
 	}
 
-	const bool ScrollToSelection = LayerSelector()->SelectByTile() || State.m_ScrollToSelectionNext;
-	State.m_ScrollToSelectionNext = false;
-
 	// render layers
+	int PrevVisibleGroup = -1;
 	for(int g = 0; g < (int)Map()->m_vpGroups.size(); g++)
 	{
-		if(State.m_Operation == ELayerOperation::LAYER_DRAG && g > 0 && !DraggedPositionFound && Ui()->MouseY() < LayersBox.y + RowHeight / 2)
+		const bool HiddenByFolder = vGroupHiddenByFolder[g];
+		const std::vector<int> &vFolderHeaders = vFolderHeadersBeforeGroup[g];
+		if(HiddenByFolder && vFolderHeaders.empty())
+			continue; // inside a collapsed folder, nothing to render
+
+		if(State.m_Operation == ELayerOperation::LAYER_DRAG && PrevVisibleGroup >= 0 && !DraggedPositionFound && Ui()->MouseY() < LayersBox.y + RowHeight / 2)
 		{
 			DraggedPositionFound = true;
-			GroupAfterDraggedLayer = g;
+			GroupAfterDraggedLayer = PrevVisibleGroup + 1;
 
-			LayerAfterDraggedLayer = Map()->m_vpGroups[g - 1]->m_vpLayers.size();
+			LayerAfterDraggedLayer = Map()->m_vpGroups[PrevVisibleGroup]->m_vpLayers.size();
 
 			CUIRect Slot;
 			LayersBox.HSplitTop(Map()->m_vSelectedLayers.size() * (RowHeight + 2.0f), &Slot, &LayersBox);
 			ScrollRegion.AddRect(Slot);
 		}
+
+		if(State.m_Operation == ELayerOperation::GROUP_DRAG && g != Map()->m_SelectedGroup && !DraggedPositionFound && !vFolderHeaders.empty() && Ui()->MouseY() < LayersBox.y + RowHeight / 2 + 3.0f)
+		{
+			// dropping a group right before a folder header
+			DraggedPositionFound = true;
+			GroupAfterDraggedLayer = g;
+
+			CUIRect TmpSlot;
+			if(Map()->m_vpGroups[Map()->m_SelectedGroup]->m_Collapse)
+				LayersBox.HSplitTop(RowHeight + 7.0f, &TmpSlot, &LayersBox);
+			else
+				LayersBox.HSplitTop(vButtonsPerGroup[Map()->m_SelectedGroup] * (RowHeight + 2.0f) + 5.0f, &TmpSlot, &LayersBox);
+			ScrollRegion.AddRect(TmpSlot, false);
+		}
+
+		// folder headers starting at this group
+		for(int FolderId : vFolderHeaders)
+		{
+			RenderFolderHeader(Map()->FindGroupFolder(FolderId), Map()->GroupFolderDepth(FolderId) - 1, LayersBox);
+		}
+		if(HiddenByFolder)
+			continue;
+		PrevVisibleGroup = g;
+		const float GroupIndent = vGroupFolderDepth[g] * FolderIndent;
 
 		CUIRect Slot, VisibleToggle;
 		if(State.m_Operation == ELayerOperation::GROUP_DRAG)
@@ -2486,6 +2585,7 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 
 		if(ScrollRegion.AddRect(Slot))
 		{
+			Slot.VSplitLeft(GroupIndent, nullptr, &Slot);
 			Slot.VSplitLeft(15.0f, &VisibleToggle, &Slot);
 
 			const int MouseClick = DoButton_FontIcon(&Map()->m_vpGroups[g]->m_Visible, Map()->m_vpGroups[g]->m_Visible ? FontIcon::EYE : FontIcon::EYE_SLASH, Map()->m_vpGroups[g]->m_Collapse ? 1 : 0, &VisibleToggle, BUTTONFLAG_LEFT | BUTTONFLAG_RIGHT, "Left click to toggle visibility. Right click to show this group only.", IGraphics::CORNER_L, 8.0f);
@@ -2569,7 +2669,7 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 
 					if(Result == 2)
 					{
-						Ui()->DoPopupMenu(&State.m_PopupGroupId, Ui()->MouseX(), Ui()->MouseY(), 145, 256, this, PopupGroup);
+						Ui()->DoPopupMenu(&State.m_PopupGroupId, Ui()->MouseX(), Ui()->MouseY(), 145, 256 + 17, this, PopupGroup);
 					}
 
 					if(!Map()->m_vpGroups[g]->m_vpLayers.empty() && Ui()->DoDoubleClickLogic(Map()->m_vpGroups[g].get()))
@@ -2643,7 +2743,7 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 			Slot.HSplitTop(RowHeight, &Slot, nullptr);
 
 			CUIRect Button;
-			Slot.VSplitLeft(12.0f, nullptr, &Slot);
+			Slot.VSplitLeft(12.0f + GroupIndent, nullptr, &Slot);
 			Slot.VSplitLeft(15.0f, &VisibleToggle, &Button);
 
 			const int MouseClick = DoButton_FontIcon(&Map()->m_vpGroups[g]->m_vpLayers[i]->m_Visible, Map()->m_vpGroups[g]->m_vpLayers[i]->m_Visible ? FontIcon::EYE : FontIcon::EYE_SLASH, 0, &VisibleToggle, BUTTONFLAG_LEFT | BUTTONFLAG_RIGHT, "Left click to toggle visibility. Right click to show only this layer within its group.", IGraphics::CORNER_L, 8.0f);
@@ -2832,7 +2932,7 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 
 	if(!DraggedPositionFound && State.m_Operation == ELayerOperation::LAYER_DRAG)
 	{
-		GroupAfterDraggedLayer = Map()->m_vpGroups.size();
+		GroupAfterDraggedLayer = (PrevVisibleGroup >= 0 ? PrevVisibleGroup : (int)Map()->m_vpGroups.size() - 1) + 1;
 		LayerAfterDraggedLayer = Map()->m_vpGroups[GroupAfterDraggedLayer - 1]->m_vpLayers.size();
 
 		CUIRect TmpSlot;
@@ -2962,14 +3062,40 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 		State.m_ScrollToSelectionNext = true;
 	}
 
-	CUIRect AddGroupButton, CollapseAllButton;
+	// empty folders are not attached to any group, list them at the end so they can still be managed
+	{
+		std::vector<std::pair<CGroupFolder *, int>> vFolders;
+		Map()->SortedGroupFolders(vFolders);
+		bool First = true;
+		for(const auto &[pFolder, Depth] : vFolders)
+		{
+			if(Map()->NumGroupsInFolder(pFolder->m_Id, true) != 0 || Map()->IsGroupFolderHidden(pFolder->m_ParentId))
+				continue;
+			if(First)
+			{
+				CUIRect Separator;
+				LayersBox.HSplitTop(5.0f, &Separator, &LayersBox);
+				ScrollRegion.AddRect(Separator);
+				First = false;
+			}
+			RenderFolderHeader(pFolder, Depth, LayersBox);
+		}
+	}
+
+	CUIRect AddGroupButton, AddFolderButton, CollapseAllButton;
 	LayersBox.HSplitTop(RowHeight + 1.0f, &AddGroupButton, &LayersBox);
 	if(ScrollRegion.AddRect(AddGroupButton))
 	{
 		AddGroupButton.HSplitTop(RowHeight, &AddGroupButton, nullptr);
+		AddGroupButton.VSplitMid(&AddGroupButton, &AddFolderButton, 2.0f);
 		if(DoButton_Editor(&State.m_AddGroupButtonId, m_QuickActionAddGroup.Label(), 0, &AddGroupButton, BUTTONFLAG_LEFT, m_QuickActionAddGroup.Description()))
 		{
 			m_QuickActionAddGroup.Call();
+		}
+		if(DoButton_Editor(&State.m_AddFolderButtonId, "Add folder", 0, &AddFolderButton, BUTTONFLAG_LEFT, "Create a folder (editor only, not saved in the map) and put the selected group in it."))
+		{
+			const int FolderId = NewGroupFolderFromSelectedGroup(Map()->SelectedGroup() ? Map()->SelectedGroup()->m_FolderId : -1);
+			OpenGroupFolderPopup(FolderId);
 		}
 	}
 
@@ -2985,19 +3111,28 @@ void CEditor::RenderLayers(CUIRect LayersBox)
 				TotalCollapsed++;
 			}
 		}
+		size_t TotalFoldersCollapsed = 0;
+		for(const auto &pFolder : Map()->m_vpGroupFolders)
+		{
+			if(pFolder->m_Collapse)
+				TotalFoldersCollapsed++;
+		}
+		const bool AllCollapsed = TotalCollapsed == Map()->m_vpGroups.size() && TotalFoldersCollapsed == Map()->m_vpGroupFolders.size();
 
-		const char *pActionText = TotalCollapsed == Map()->m_vpGroups.size() ? "Expand all" : "Collapse all";
+		const char *pActionText = AllCollapsed ? "Expand all" : "Collapse all";
 
 		CollapseAllButton.HSplitTop(RowHeight, &CollapseAllButton, nullptr);
-		if(DoButton_Editor(&State.m_CollapseAllButtonId, pActionText, 0, &CollapseAllButton, BUTTONFLAG_LEFT, "Expand or collapse all groups."))
+		if(DoButton_Editor(&State.m_CollapseAllButtonId, pActionText, 0, &CollapseAllButton, BUTTONFLAG_LEFT, "Expand or collapse all groups and folders."))
 		{
 			for(const auto &pGroup : Map()->m_vpGroups)
 			{
-				if(TotalCollapsed == Map()->m_vpGroups.size())
+				if(AllCollapsed)
 					pGroup->m_Collapse = false;
 				else if(!pGroup->m_vpLayers.empty())
 					pGroup->m_Collapse = true;
 			}
+			for(const auto &pFolder : Map()->m_vpGroupFolders)
+				pFolder->m_Collapse = !AllCollapsed;
 		}
 	}
 

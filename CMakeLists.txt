@@ -2852,6 +2852,7 @@ if(CLIENT)
     mapitems/envelope.h
     mapitems/envelope_evaluator.cpp
     mapitems/envelope_evaluator.h
+    mapitems/group_folders.cpp
     mapitems/image.cpp
     mapitems/image.h
     mapitems/layer.cpp

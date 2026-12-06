@@ -519,6 +519,229 @@ CUi::EPopupMenuFunctionResult CEditor::CPopupMapTab::Render(void *pContext, CUIR
 	return CUi::POPUP_KEEP_OPEN;
 }
 
+int CEditor::NewGroupFolderFromSelectedGroup(int ParentId)
+{
+	char aName[64];
+	str_format(aName, sizeof(aName), "Folder %d", Map()->m_NextGroupFolderId + 1);
+	std::shared_ptr<CGroupFolder> pFolder = Map()->NewGroupFolder(aName, ParentId);
+	if(std::shared_ptr<CLayerGroup> pGroup = Map()->SelectedGroup())
+		pGroup->m_FolderId = pFolder->m_Id;
+	return pFolder->m_Id;
+}
+
+void CEditor::OpenGroupFolderPopup(int FolderId)
+{
+	SGroupFolderPopupContext &Context = m_RenderLayersState.m_FolderPopupContext;
+	Context.m_pEditor = this;
+	Context.m_FolderId = FolderId;
+	Context.m_RangeFromInput.SetInteger(Map()->m_SelectedGroup);
+	Context.m_RangeToInput.SetInteger(Map()->m_SelectedGroup);
+	Ui()->DoPopupMenu(&Context, Ui()->MouseX(), Ui()->MouseY(), 190, 128, &Context, PopupGroupFolder);
+}
+
+void CEditor::OpenSelectGroupFolderPopup(int Mode, int FolderId)
+{
+	SSelectGroupFolderPopupContext &Context = m_SelectGroupFolderPopupContext;
+	Context.m_pEditor = this;
+	Context.m_Mode = Mode;
+	Context.m_FolderId = FolderId;
+	const int NumEntries = Map()->m_vpGroupFolders.size() + (Mode == SELECT_GROUP_FOLDER_FOR_GROUP ? 2 : 1);
+	const float Height = std::clamp(NumEntries * 14.0f + 6.0f, 40.0f, 300.0f);
+	Ui()->DoPopupMenu(&Context, Ui()->MouseX(), Ui()->MouseY(), 160, Height, &Context, PopupSelectGroupFolder);
+}
+
+CUi::EPopupMenuFunctionResult CEditor::PopupSelectGroupFolder(void *pContext, CUIRect View, bool Active)
+{
+	SSelectGroupFolderPopupContext *pSelectContext = static_cast<SSelectGroupFolderPopupContext *>(pContext);
+	CEditor *pEditor = pSelectContext->m_pEditor;
+	CEditorMap *pMap = pEditor->Map();
+	const bool ForGroup = pSelectContext->m_Mode == SELECT_GROUP_FOLDER_FOR_GROUP;
+
+	if(ForGroup && !pMap->SelectedGroup())
+		return CUi::POPUP_CLOSE_CURRENT;
+	if(!ForGroup && pMap->FindGroupFolder(pSelectContext->m_FolderId) == nullptr)
+		return CUi::POPUP_CLOSE_CURRENT;
+
+	// entries: root, folders (depth-first), and "new folder" when choosing the folder of a group
+	std::vector<std::pair<CGroupFolder *, int>> vFolders;
+	pMap->SortedGroupFolders(vFolders);
+	if(!ForGroup)
+	{
+		// a folder cannot be moved into itself or one of its sub-folders
+		vFolders.erase(std::remove_if(vFolders.begin(), vFolders.end(), [&](const std::pair<CGroupFolder *, int> &Entry) {
+			return pMap->IsGroupFolderAncestor(pSelectContext->m_FolderId, Entry.first->m_Id);
+		}),
+			vFolders.end());
+	}
+
+	const int CurrentFolder = ForGroup ? pMap->SelectedGroup()->m_FolderId : pMap->FindGroupFolder(pSelectContext->m_FolderId)->m_ParentId;
+	int CurrentIndex = 0;
+	for(size_t i = 0; i < vFolders.size(); i++)
+	{
+		if(vFolders[i].first->m_Id == CurrentFolder)
+			CurrentIndex = i + 1;
+	}
+	const int NumEntries = vFolders.size() + (ForGroup ? 2 : 1);
+
+	static CListBox s_ListBox;
+	static int s_RootId = 0;
+	static int s_NewFolderId = 0;
+	s_ListBox.DoStart(12.0f, NumEntries, 1, 4, CurrentIndex, &View, false);
+	s_ListBox.DoAutoSpacing(2.0f);
+	for(int i = 0; i < NumEntries; i++)
+	{
+		const void *pId;
+		const char *pLabel;
+		int Depth = 0;
+		if(i == 0)
+		{
+			pId = &s_RootId;
+			pLabel = "(none)";
+		}
+		else if(i <= (int)vFolders.size())
+		{
+			pId = vFolders[i - 1].first;
+			pLabel = vFolders[i - 1].first->m_aName;
+			Depth = vFolders[i - 1].second;
+		}
+		else
+		{
+			pId = &s_NewFolderId;
+			pLabel = "+ New folder";
+		}
+		CListboxItem Item = s_ListBox.DoNextItem(pId, i == CurrentIndex, 3.0f);
+		if(!Item.m_Visible)
+			continue;
+		CUIRect Label;
+		Item.m_Rect.VMargin(5.0f, &Label);
+		Label.VSplitLeft(Depth * 8.0f, nullptr, &Label);
+		SLabelProperties Props;
+		Props.m_MaxWidth = Label.w;
+		Props.m_EllipsisAtEnd = true;
+		pEditor->Ui()->DoLabel(&Label, pLabel, EditorFontSizes::MENU, TEXTALIGN_ML, Props);
+	}
+	const int NewIndex = s_ListBox.DoEnd();
+	if(!s_ListBox.WasItemSelected())
+		return CUi::POPUP_KEEP_OPEN;
+
+	if(NewIndex > (int)vFolders.size())
+	{
+		// new folder containing the selected group, nested in its current folder
+		const int FolderId = pEditor->NewGroupFolderFromSelectedGroup(CurrentFolder);
+		pEditor->OpenGroupFolderPopup(FolderId);
+		return CUi::POPUP_CLOSE_CURRENT;
+	}
+
+	const int NewFolder = NewIndex <= 0 ? -1 : vFolders[NewIndex - 1].first->m_Id;
+	if(NewFolder != CurrentFolder)
+	{
+		if(ForGroup)
+		{
+			pMap->SelectedGroup()->m_FolderId = NewFolder;
+			pMap->OnModify();
+		}
+		else
+		{
+			pMap->SetGroupFolderParent(pSelectContext->m_FolderId, NewFolder);
+		}
+	}
+	return CUi::POPUP_CLOSE_CURRENT;
+}
+
+CUi::EPopupMenuFunctionResult CEditor::PopupGroupFolder(void *pContext, CUIRect View, bool Active)
+{
+	SGroupFolderPopupContext *pFolderContext = static_cast<SGroupFolderPopupContext *>(pContext);
+	CEditor *pEditor = pFolderContext->m_pEditor;
+	CEditorMap *pMap = pEditor->Map();
+	CGroupFolder *pFolder = pMap->FindGroupFolder(pFolderContext->m_FolderId);
+	if(pFolder == nullptr)
+		return CUi::POPUP_CLOSE_CURRENT;
+
+	CUIRect Row, Label;
+	const auto &&NextRow = [&]() {
+		View.HSplitTop(12.0f, &Row, &View);
+		View.HSplitTop(5.0f, nullptr, &View);
+	};
+
+	// title
+	NextRow();
+	char aTitle[96];
+	str_format(aTitle, sizeof(aTitle), "Folder (%d groups)", pMap->NumGroupsInFolder(pFolder->m_Id, true));
+	pEditor->Ui()->DoLabel(&Row, aTitle, 12.0f, TEXTALIGN_MC);
+
+	// name
+	NextRow();
+	Row.VSplitLeft(40.0f, &Label, &Row);
+	pEditor->Ui()->DoLabel(&Label, "Name:", 10.0f, TEXTALIGN_ML);
+	pFolderContext->m_NameInput.SetBuffer(pFolder->m_aName, sizeof(pFolder->m_aName));
+	if(pEditor->DoEditBox(&pFolderContext->m_NameInput, &Row, 10.0f))
+		pMap->OnModify();
+
+	// parent folder
+	NextRow();
+	{
+		const CGroupFolder *pParent = pMap->FindGroupFolder(pFolder->m_ParentId);
+		char aParentLabel[96];
+		str_format(aParentLabel, sizeof(aParentLabel), "Parent folder: %s", pParent != nullptr ? pParent->m_aName : "(none)");
+		static int s_ParentButton = 0;
+		if(pEditor->DoButton_Editor(&s_ParentButton, aParentLabel, 0, &Row, BUTTONFLAG_LEFT, "Move this folder into another folder."))
+			pEditor->OpenSelectGroupFolderPopup(SELECT_GROUP_FOLDER_FOR_PARENT, pFolder->m_Id);
+	}
+
+	// put the selected group in this folder
+	NextRow();
+	if(pMap->SelectedGroup())
+	{
+		char aLabel[96];
+		str_format(aLabel, sizeof(aLabel), "Put selected group #%d here", pMap->m_SelectedGroup);
+		static int s_PutSelectedButton = 0;
+		if(pEditor->DoButton_Editor(&s_PutSelectedButton, aLabel, 0, &Row, BUTTONFLAG_LEFT, "Move the selected group into this folder."))
+		{
+			pMap->SelectedGroup()->m_FolderId = pFolder->m_Id;
+			pMap->OnModify();
+		}
+	}
+
+	// put a range of groups in this folder
+	NextRow();
+	{
+		CUIRect FromLabel, FromBox, ToLabel, ToBox, Apply;
+		Row.VSplitLeft(32.0f, &FromLabel, &Row);
+		Row.VSplitLeft(28.0f, &FromBox, &Row);
+		Row.VSplitLeft(14.0f, &ToLabel, &Row);
+		Row.VSplitLeft(28.0f, &ToBox, &Row);
+		Row.VSplitLeft(4.0f, nullptr, &Apply);
+		pEditor->Ui()->DoLabel(&FromLabel, "Groups", 10.0f, TEXTALIGN_ML);
+		pEditor->DoEditBox(&pFolderContext->m_RangeFromInput, &FromBox, 10.0f, IGraphics::CORNER_ALL, "First group index of the range.");
+		pEditor->Ui()->DoLabel(&ToLabel, "to", 10.0f, TEXTALIGN_MC);
+		pEditor->DoEditBox(&pFolderContext->m_RangeToInput, &ToBox, 10.0f, IGraphics::CORNER_ALL, "Last group index of the range.");
+		static int s_RangeButton = 0;
+		if(pEditor->DoButton_Editor(&s_RangeButton, "Put here", 0, &Apply, BUTTONFLAG_LEFT, "Move all groups of this range (group numbers #) into this folder."))
+		{
+			int From = pFolderContext->m_RangeFromInput.GetInteger();
+			int To = pFolderContext->m_RangeToInput.GetInteger();
+			if(From > To)
+				std::swap(From, To);
+			From = std::clamp(From, 0, (int)pMap->m_vpGroups.size() - 1);
+			To = std::clamp(To, 0, (int)pMap->m_vpGroups.size() - 1);
+			for(int g = From; g <= To; g++)
+				pMap->m_vpGroups[g]->m_FolderId = pFolder->m_Id;
+			pMap->OnModify();
+		}
+	}
+
+	// delete
+	NextRow();
+	static int s_DeleteButton = 0;
+	if(pEditor->DoButton_Editor(&s_DeleteButton, "Delete folder (keep groups)", 0, &Row, BUTTONFLAG_LEFT, "Delete this folder. Its groups and sub-folders are moved to the parent folder. No group is deleted."))
+	{
+		pMap->DeleteGroupFolder(pFolder->m_Id);
+		return CUi::POPUP_CLOSE_CURRENT;
+	}
+
+	return CUi::POPUP_KEEP_OPEN;
+}
+
 CUi::EPopupMenuFunctionResult CEditor::PopupGroup(void *pContext, CUIRect View, bool Active)
 {
 	CEditor *pEditor = static_cast<CEditor *>(pContext);
@@ -599,6 +822,20 @@ CUi::EPopupMenuFunctionResult CEditor::PopupGroup(void *pContext, CUIRect View, 
 			}
 
 			return CUi::POPUP_CLOSE_CURRENT;
+		}
+	}
+
+	// editor-only folder of this group
+	{
+		View.HSplitBottom(5.0f, &View, nullptr);
+		View.HSplitBottom(12.0f, &View, &Button);
+		const CGroupFolder *pFolder = pEditor->Map()->FindGroupFolder(pEditor->Map()->SelectedGroup()->m_FolderId);
+		char aFolderLabel[96];
+		str_format(aFolderLabel, sizeof(aFolderLabel), "Folder: %s", pFolder != nullptr ? pFolder->m_aName : "(none)");
+		static int s_FolderButton = 0;
+		if(pEditor->DoButton_Editor(&s_FolderButton, aFolderLabel, 0, &Button, BUTTONFLAG_LEFT, "Choose the folder of this group (editor only, not saved in the map)."))
+		{
+			pEditor->OpenSelectGroupFolderPopup(SELECT_GROUP_FOLDER_FOR_GROUP, -1);
 		}
 	}
 

@@ -491,6 +491,31 @@ public:
 	};
 	CPopupMapTab m_PopupMapTab;
 	static CUi::EPopupMenuFunctionResult PopupGroup(void *pContext, CUIRect View, bool Active);
+	static CUi::EPopupMenuFunctionResult PopupGroupFolder(void *pContext, CUIRect View, bool Active);
+	static CUi::EPopupMenuFunctionResult PopupSelectGroupFolder(void *pContext, CUIRect View, bool Active);
+	void OpenSelectGroupFolderPopup(int Mode, int FolderId);
+	void OpenGroupFolderPopup(int FolderId);
+	int NewGroupFolderFromSelectedGroup(int ParentId);
+	struct SGroupFolderPopupContext : public SPopupMenuId
+	{
+		CEditor *m_pEditor = nullptr;
+		int m_FolderId = -1;
+		CLineInput m_NameInput;
+		CLineInputNumber m_RangeFromInput;
+		CLineInputNumber m_RangeToInput;
+	};
+	enum
+	{
+		SELECT_GROUP_FOLDER_FOR_GROUP = 0,
+		SELECT_GROUP_FOLDER_FOR_PARENT,
+	};
+	struct SSelectGroupFolderPopupContext : public SPopupMenuId
+	{
+		CEditor *m_pEditor = nullptr;
+		int m_Mode = SELECT_GROUP_FOLDER_FOR_GROUP;
+		int m_FolderId = -1; // folder whose parent is being changed
+	};
+	SSelectGroupFolderPopupContext m_SelectGroupFolderPopupContext;
 	struct SLayerPopupContext : public SPopupMenuId
 	{
 		CEditor *m_pEditor;
@@ -663,6 +688,10 @@ public:
 		const char m_CollapseAllButtonId = 0;
 		const SPopupMenuId m_PopupGroupId = {};
 		SLayerPopupContext m_LayerPopupContext;
+		// group folders
+		const char m_AddFolderButtonId = 0;
+		std::deque<char> m_FolderButtonIds; // deque: stable addresses when growing
+		SGroupFolderPopupContext m_FolderPopupContext;
 
 		void Reset();
 	};

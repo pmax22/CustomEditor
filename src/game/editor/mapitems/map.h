@@ -60,6 +60,20 @@ public:
 
 using FErrorHandler = std::function<void(const char *pErrorMessage)>;
 
+/**
+ * Editor-only folder that groups layer groups (and other folders) in the layers panel.
+ * Folders only change how the group list is displayed, they never change the group order
+ * and are never written to the map file. They are stored in a sidecar file next to the map.
+ */
+class CGroupFolder
+{
+public:
+	int m_Id;
+	int m_ParentId; // -1 for root
+	char m_aName[64];
+	bool m_Collapse;
+};
+
 class CEditorMap
 {
 public:
@@ -187,7 +201,7 @@ public:
 	void ModifySoundIndex(const FIndexModifyFunction &IndexModifyFunction);
 
 	// I/O
-	bool Save(const char *pFilename, const FErrorHandler &ErrorHandler);
+	bool Save(const char *pFilename, const FErrorHandler &ErrorHandler, bool SaveFolders = true);
 	bool PerformPreSaveSanityChecks(const FErrorHandler &ErrorHandler);
 	bool Load(const char *pFilename, int StorageType, const FErrorHandler &ErrorHandler);
 	bool Append(const char *pFilename, int StorageType, bool IgnoreHistory, const FErrorHandler &ErrorHandler);
@@ -200,6 +214,30 @@ public:
 	int MoveGroup(int IndexFrom, int IndexTo);
 	void DeleteGroup(int Index);
 	void MakeGameGroup(std::shared_ptr<CLayerGroup> pGroup);
+
+	// Group folders (editor-only, saved in a sidecar file "<map>.editor.json")
+	std::vector<std::shared_ptr<CGroupFolder>> m_vpGroupFolders;
+	int m_NextGroupFolderId = 0;
+	bool m_GroupFoldersLoadFailed = false;
+	CGroupFolder *FindGroupFolder(int Id) const;
+	std::shared_ptr<CGroupFolder> NewGroupFolder(const char *pName, int ParentId);
+	void DeleteGroupFolder(int Id);
+	bool IsGroupFolderAncestor(int AncestorId, int Id) const;
+	bool SetGroupFolderParent(int Id, int ParentId);
+	/**
+	 * Chain of folder ids from the outermost folder to the folder with the given id.
+	 * Unknown ids are treated as root (empty chain).
+	 */
+	std::vector<int> GroupFolderChain(int Id) const;
+	int GroupFolderDepth(int Id) const;
+	bool IsGroupFolderHidden(int Id) const; // true if the folder or one of its ancestors is collapsed
+	bool IsGroupHiddenByFolder(const CLayerGroup &Group) const;
+	void ExpandGroupFolders(const CLayerGroup &Group);
+	int NumGroupsInFolder(int Id, bool Recursive) const;
+	void SortedGroupFolders(std::vector<std::pair<CGroupFolder *, int>> &vResult) const; // depth-first with depth
+	static void GroupFoldersSidecarPath(const char *pMapFilename, char *pBuffer, int BufferSize);
+	void SaveGroupFolders(const char *pMapFilename, const FErrorHandler &ErrorHandler);
+	void LoadGroupFolders(const char *pMapFilename, int StorageType, const FErrorHandler &ErrorHandler);
 
 	// Layers
 	std::shared_ptr<CLayer> SelectedLayer(int Index) const;
