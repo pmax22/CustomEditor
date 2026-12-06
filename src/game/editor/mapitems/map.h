@@ -232,7 +232,7 @@ public:
 	int GroupFolderDepth(int Id) const;
 	bool IsGroupFolderHidden(int Id) const; // true if the folder or one of its ancestors is collapsed
 	bool IsGroupHiddenByFolder(const CLayerGroup &Group) const;
-	void ExpandGroupFolders(const CLayerGroup &Group);
+	void ExpandGroupFolders(const CLayerGroup &Group) const;
 	int NumGroupsInFolder(int Id, bool Recursive) const;
 	void SortedGroupFolders(std::vector<std::pair<CGroupFolder *, int>> &vResult) const; // depth-first with depth
 	static void GroupFoldersSidecarPath(const char *pMapFilename, char *pBuffer, int BufferSize);

@@ -71,12 +71,8 @@ void CEditorMap::DeleteGroupFolder(int Id)
 bool CEditorMap::IsGroupFolderAncestor(int AncestorId, int Id) const
 {
 	// also true if AncestorId == Id
-	for(int Current : GroupFolderChain(Id))
-	{
-		if(Current == AncestorId)
-			return true;
-	}
-	return false;
+	const std::vector<int> vChain = GroupFolderChain(Id);
+	return std::ranges::any_of(vChain, [AncestorId](int Current) { return Current == AncestorId; });
 }
 
 bool CEditorMap::SetGroupFolderParent(int Id, int ParentId)
@@ -116,12 +112,8 @@ int CEditorMap::GroupFolderDepth(int Id) const
 
 bool CEditorMap::IsGroupFolderHidden(int Id) const
 {
-	for(int Current : GroupFolderChain(Id))
-	{
-		if(FindGroupFolder(Current)->m_Collapse)
-			return true;
-	}
-	return false;
+	const std::vector<int> vChain = GroupFolderChain(Id);
+	return std::ranges::any_of(vChain, [this](int Current) { return FindGroupFolder(Current)->m_Collapse; });
 }
 
 bool CEditorMap::IsGroupHiddenByFolder(const CLayerGroup &Group) const
@@ -129,7 +121,7 @@ bool CEditorMap::IsGroupHiddenByFolder(const CLayerGroup &Group) const
 	return IsGroupFolderHidden(Group.m_FolderId);
 }
 
-void CEditorMap::ExpandGroupFolders(const CLayerGroup &Group)
+void CEditorMap::ExpandGroupFolders(const CLayerGroup &Group) const
 {
 	for(int Current : GroupFolderChain(Group.m_FolderId))
 		FindGroupFolder(Current)->m_Collapse = false;
@@ -154,7 +146,7 @@ void CEditorMap::SortedGroupFolders(std::vector<std::pair<CGroupFolder *, int>> 
 		for(const auto &pFolder : m_vpGroupFolders)
 		{
 			const int EffectiveParent = FindGroupFolder(pFolder->m_ParentId) != nullptr ? pFolder->m_ParentId : -1;
-			if(EffectiveParent != ParentId || Visited.count(pFolder->m_Id))
+			if(EffectiveParent != ParentId || Visited.contains(pFolder->m_Id))
 				continue;
 			Visited.insert(pFolder->m_Id);
 			vResult.emplace_back(pFolder.get(), Depth);
@@ -316,7 +308,7 @@ void CEditorMap::LoadGroupFolders(const char *pMapFilename, int StorageType, con
 		while(pCurrent != nullptr && pCurrent->m_ParentId != -1)
 		{
 			Seen.insert(pCurrent->m_Id);
-			if(Seen.count(pCurrent->m_ParentId))
+			if(Seen.contains(pCurrent->m_ParentId))
 			{
 				pCurrent->m_ParentId = -1;
 				break;
